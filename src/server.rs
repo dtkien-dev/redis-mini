@@ -1,10 +1,11 @@
+use std::fs::File;
 use std::io::{BufReader, BufWriter, ErrorKind, Read, Result, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::log::{Log, delete_record, expire_record, set_record};
+use crate::log::{Compaction, Log, delete_record, expire_record, set_record};
 use crate::resp::{self, Command, MAX_COMMAND, read_command};
 use crate::store::{Store, Ttl};
 
@@ -18,13 +19,27 @@ struct Database {
 
 // shortcut: mỗi kết nối một luồng, chuyển sang tokio khi cần hàng nghìn kết nối.
 pub fn serve(listener: TcpListener, store: Store, log: Log) -> Result<()> {
-    let log_file = log.file()?;
+    let mut log_file = log.file()?;
     let database = Arc::new(Mutex::new(Database { store, log }));
     let shared = Arc::clone(&database);
     thread::Builder::new().spawn(move || {
+        let mut compact_after = 0;
         loop {
             // Nhả khóa sau mỗi 1000 key để các lệnh không phải chờ lâu.
             while shared.lock().unwrap().store.remove_expired(now(), 1000) {}
+            let bloated = {
+                let Database { store, log } = &*shared.lock().unwrap();
+                log.is_bloated(store.used())
+            };
+            if bloated && now() >= compact_after {
+                match compact(&shared) {
+                    Ok(file) => log_file = file,
+                    Err(error) => {
+                        eprintln!("Chưa thu gọn được file dữ liệu, một phút nữa thử lại: {error}");
+                        compact_after = now() + 60_000;
+                    }
+                }
+            }
             let unsynced = std::mem::take(&mut shared.lock().unwrap().log.unsynced);
             if unsynced && let Err(error) = log_file.sync_data() {
                 stop(&error);
@@ -47,6 +62,26 @@ pub fn serve(listener: TcpListener, store: Store, log: Log) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Viết lại file chỉ gồm dữ liệu hiện tại. Trả về bản sao của file mới để đồng bộ.
+///
+/// Chỉ giữ khóa lúc chụp dữ liệu và lúc đổi file, còn lại client vẫn đọc ghi bình thường.
+fn compact(database: &Mutex<Database>) -> Result<File> {
+    let (mut compaction, items) = {
+        let Database { store, log } = &*database.lock().unwrap();
+        (Compaction::start(log)?, store.snapshot())
+    };
+    compaction.write(items)?;
+    // Chép phần client vừa ghi thêm trước khi giữ khóa, để lúc đổi file chỉ còn lại rất ít.
+    let length = database.lock().unwrap().log.length;
+    compaction.catch_up(length)?;
+    let file = compaction.file()?;
+    compaction.finish(&mut database.lock().unwrap().log)?;
+    if let Err(error) = compaction.sync_directory() {
+        stop(&error);
+    }
+    Ok(file)
 }
 
 /// Dừng hẳn khi không ghi được file: chạy tiếp là báo `OK` cho dữ liệu sẽ mất.
