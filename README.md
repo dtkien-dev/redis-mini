@@ -1,6 +1,6 @@
 # Redis thu nhỏ
 
-Server lưu key-value trong RAM, nói cùng giao thức với Redis nên dùng được với `redis-cli` thật.
+Server lưu key-value trong RAM, ghi lại xuống đĩa, nói cùng giao thức với Redis nên dùng được với `redis-cli` thật.
 
 Đây là dự án học Rust: TCP, đọc giao thức nhị phân, nhiều luồng dùng chung dữ liệu. Chỉ dùng thư viện chuẩn.
 
@@ -31,17 +31,28 @@ kien
 |---|---|
 | `PING` | `PONG` |
 | `SET key giá-trị` | Lưu, ghi đè giá trị và hạn cũ |
+| `SET key giá-trị EX số-giây` | Lưu kèm hạn |
 | `GET key` | Giá trị, hoặc rỗng nếu không có |
+| `INCR key` | Tăng 1 và trả về số mới, giữ nguyên hạn. Chưa có key thì tính từ 0 |
 | `DEL key [key ...]` | Số key đã xóa |
 | `EXPIRE key số-giây` | `1` nếu đặt được hạn, `0` nếu không có key |
 | `TTL key` | Số giây còn lại, `-1` nếu không có hạn, `-2` nếu không có key |
 
+## Lưu xuống đĩa
+
+Mỗi thay đổi được ghi vào `redis-mini.aof` trong thư mục đang đứng, rồi mới trả lời client. Khởi động lại thì server đọc file này để dựng lại dữ liệu. Muốn xóa hết: dừng server rồi xóa file.
+
+- Server bị tắt đột ngột: không mất dữ liệu đã trả lời `OK`.
+- Máy mất điện: có thể mất khoảng một giây cuối, vì server yêu cầu ghi hẳn xuống đĩa mỗi giây một lần.
+- Bản ghi dở ở cuối file được bỏ đi. File hỏng ở giữa thì server báo vị trí và không chạy, để không làm mất thêm.
+- Không ghi được file, ví dụ đầy đĩa: server dừng.
+
 ## Giới hạn
 
-- Dữ liệu chỉ nằm trong RAM: dừng server là mất.
+- File `redis-mini.aof` chỉ dài thêm, chưa tự thu gọn.
+- Dữ liệu tối đa 256 MB (ước lượng). Đầy thì `SET` và `INCR` bị từ chối, server không tự xóa key cũ.
 - Chưa có mật khẩu, nên server chỉ nhận kết nối từ chính máy này.
-- Mỗi lệnh tối đa 16 MB, nhưng tổng dữ liệu không bị giới hạn.
-- Key hết hạn chỉ được xóa khỏi RAM khi có người đọc tới.
+- Mỗi lệnh tối đa 16 MB.
 - Mỗi kết nối một luồng, đủ để học nhưng không hợp với hàng nghìn kết nối.
 
 ## Test

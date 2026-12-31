@@ -1,18 +1,18 @@
-//! Đọc lệnh theo giao thức RESP của Redis.
+//! Đọc lệnh và ghi giá trị theo giao thức RESP của Redis.
 
 use std::io::{BufRead, Error, ErrorKind, Read, Result};
 
 const MAX_LINE: usize = 64 * 1024;
 const MAX_ARGUMENTS: usize = 1024;
-/// Tổng dung lượng các tham số của một lệnh.
-const MAX_COMMAND: usize = 16 * 1024 * 1024;
+/// Tổng dung lượng các tham số của một lệnh từ client.
+pub const MAX_COMMAND: usize = 16 * 1024 * 1024;
 
 pub type Command = Vec<Vec<u8>>;
 
 /// Đọc trọn một lệnh, chờ nếu dữ liệu tới từng mẩu. `None` khi client đã ngắt kết nối.
 ///
-/// Lỗi `InvalidData` nghĩa là client gửi sai giao thức.
-pub fn read_command(input: &mut impl BufRead) -> Result<Option<Command>> {
+/// `max` là tổng dung lượng các tham số. Lỗi `InvalidData` nghĩa là client gửi sai giao thức.
+pub fn read_command(input: &mut impl BufRead, max: usize) -> Result<Option<Command>> {
     let Some(line) = read_line(input)? else {
         return Ok(None);
     };
@@ -28,7 +28,7 @@ pub fn read_command(input: &mut impl BufRead) -> Result<Option<Command>> {
     };
 
     let count = number(count, MAX_ARGUMENTS)?;
-    let mut remaining = MAX_COMMAND;
+    let mut remaining = max;
     let mut command = Command::new();
     for _ in 0..count {
         let line = read_line(input)?.ok_or(ErrorKind::UnexpectedEof)?;
@@ -52,6 +52,12 @@ pub fn read_command(input: &mut impl BufRead) -> Result<Option<Command>> {
         command.push(argument);
     }
     Ok(Some(command))
+}
+
+pub fn bulk(output: &mut Vec<u8>, value: &[u8]) {
+    output.extend_from_slice(format!("${}\r\n", value.len()).as_bytes());
+    output.extend_from_slice(value);
+    output.extend_from_slice(b"\r\n");
 }
 
 fn read_line(input: &mut impl BufRead) -> Result<Option<Vec<u8>>> {
@@ -108,7 +114,7 @@ mod tests {
         let mut input = BufReader::new(OneByte(
             b"*2\r\n$3\r\nGET\r\n$4\r\na\r\nb\r\n*0\r\nPING  xin\n*1\r\n$0\r\n\r\n",
         ));
-        let mut next = || read_command(&mut input).unwrap();
+        let mut next = || read_command(&mut input, MAX_COMMAND).unwrap();
         assert_eq!(next().unwrap(), [b"GET".to_vec(), b"a\r\nb".to_vec()]);
         assert!(next().unwrap().is_empty());
         assert_eq!(next().unwrap(), [b"PING".to_vec(), b"xin".to_vec()]);
@@ -133,7 +139,7 @@ mod tests {
             &too_big_together,
             &too_long,
         ] {
-            let error = read_command(&mut input.as_bytes()).unwrap_err();
+            let error = read_command(&mut input.as_bytes(), MAX_COMMAND).unwrap_err();
             let start = &input[..input.len().min(40)];
             assert_eq!(error.kind(), ErrorKind::InvalidData, "{start:?}");
         }
@@ -142,7 +148,7 @@ mod tests {
     #[test]
     fn a_connection_cut_in_the_middle_is_not_a_command() {
         for input in ["PIN", "*1\r\n", "*1\r\n$4\r\nPI", "*1\r\n$4\r\nPING"] {
-            let error = read_command(&mut input.as_bytes()).unwrap_err();
+            let error = read_command(&mut input.as_bytes(), MAX_COMMAND).unwrap_err();
             assert_eq!(error.kind(), ErrorKind::UnexpectedEof, "{input:?}");
         }
     }
