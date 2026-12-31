@@ -8,8 +8,11 @@ use std::sync::Arc;
 /// Ước lượng phần RAM mỗi key tốn thêm ngoài key và giá trị.
 const ENTRY_COST: usize = 128;
 
+/// Một key, giá trị và hạn, dùng chung vùng nhớ với `Store`.
+pub type Item = (Arc<[u8]>, Arc<[u8]>, Option<i64>);
+
 struct Entry {
-    value: Vec<u8>,
+    value: Arc<[u8]>,
     expires: Option<i64>,
 }
 
@@ -39,15 +42,15 @@ impl Store {
     }
 
     /// Ghi đè cả giá trị lẫn hạn cũ. Trả về `false` và giữ nguyên dữ liệu nếu hết chỗ.
-    pub fn set(&mut self, key: &[u8], mut value: Vec<u8>, expires: Option<i64>) -> bool {
+    pub fn set(&mut self, key: &[u8], value: Vec<u8>, expires: Option<i64>) -> bool {
         let old = self.entries.get(key).map_or(0, |old| cost(key, &old.value));
         if self.used - old + cost(key, &value) > self.limit {
             return false;
         }
         self.remove(key);
-        // Vec đọc từ mạng có thể chiếm gấp đôi độ dài thật.
-        value.shrink_to_fit();
         self.used += cost(key, &value);
+        // Chép sang vùng nhớ vừa khít, vì Vec đọc từ mạng có thể chiếm gấp đôi độ dài thật.
+        let value = value.into();
         let key: Arc<[u8]> = key.into();
         if let Some(at) = expires {
             self.deadlines.insert((at, Arc::clone(&key)));
@@ -57,7 +60,7 @@ impl Store {
     }
 
     pub fn get(&mut self, key: &[u8], now: i64) -> Option<&[u8]> {
-        self.live(key, now).map(|entry| entry.value.as_slice())
+        self.live(key, now).map(|entry| &*entry.value)
     }
 
     pub fn delete(&mut self, key: &[u8], now: i64) -> bool {
@@ -90,6 +93,19 @@ impl Store {
                 expires: Some(at), ..
             }) => Ttl::Left(*at - now),
         }
+    }
+
+    /// Số byte đang dùng, luôn lớn hơn file ghi lại đúng chừng đó dữ liệu.
+    pub fn used(&self) -> usize {
+        self.used
+    }
+
+    /// Dữ liệu lúc này. Không chép key và giá trị nên nhanh, dù dữ liệu lớn.
+    pub fn snapshot(&self) -> Vec<Item> {
+        let items = self.entries.iter();
+        items
+            .map(|(key, entry)| (Arc::clone(key), Arc::clone(&entry.value), entry.expires))
+            .collect()
     }
 
     /// Xóa tối đa `max` key hết hạn. Trả về `true` nếu có thể vẫn còn.

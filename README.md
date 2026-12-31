@@ -43,13 +43,13 @@ kien
 Mỗi thay đổi được ghi vào `redis-mini.aof` trong thư mục đang đứng, rồi mới trả lời client. Khởi động lại thì server đọc file này để dựng lại dữ liệu. Muốn xóa hết: dừng server rồi xóa file.
 
 - Server bị tắt đột ngột: không mất dữ liệu đã trả lời `OK`.
-- Máy mất điện: có thể mất khoảng một giây cuối, vì server yêu cầu ghi hẳn xuống đĩa mỗi giây một lần.
+- Máy mất điện: có thể mất khoảng một giây cuối, vì server yêu cầu ghi hẳn xuống đĩa mỗi giây một lần. Nếu đang thu gọn file thì có thể mất từ lúc bắt đầu thu gọn.
 - Bản ghi dở ở cuối file được bỏ đi. File hỏng ở giữa thì server báo vị trí và không chạy, để không làm mất thêm.
 - Không ghi được file, ví dụ đầy đĩa: server dừng.
+- File tự thu gọn khi lớn hơn 64 MB và gấp đôi dữ liệu trong RAM: server viết dữ liệu hiện tại ra `redis-mini.tmp.aof` rồi đổi tên đè lên file cũ. Bị ngắt giữa chừng thì file cũ vẫn nguyên. Lúc thu gọn cần thêm chỗ trống trên đĩa, nhiều nhất khoảng 256 MB cộng phần client ghi trong lúc đó.
 
 ## Giới hạn
 
-- File `redis-mini.aof` chỉ dài thêm, chưa tự thu gọn.
 - Dữ liệu tối đa 256 MB (ước lượng). Đầy thì `SET` và `INCR` bị từ chối, server không tự xóa key cũ.
 - Chưa có mật khẩu, nên server chỉ nhận kết nối từ chính máy này.
 - Mỗi lệnh tối đa 16 MB.
